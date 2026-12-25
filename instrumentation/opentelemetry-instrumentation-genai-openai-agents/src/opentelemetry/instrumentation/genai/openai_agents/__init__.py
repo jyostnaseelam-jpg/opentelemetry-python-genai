@@ -21,8 +21,11 @@ metrics, not span attributes. Counters remain unset for SDK spans that end
 before any agent-start or call-start hook is observed.
 
 The same hooks sum the token usage of each agent's own model calls into
-``gen_ai.usage.input_tokens`` and ``gen_ai.usage.output_tokens`` on its
-``invoke_agent`` span. Both stay unset once a model call reports no usage.
+``gen_ai.usage.input_tokens``, ``gen_ai.usage.output_tokens``,
+``gen_ai.usage.cache_read.input_tokens`` and
+``gen_ai.usage.cache_write.input_tokens`` on its ``invoke_agent`` span. All
+stay unset once a model call reports no usage, and the cache counts are
+omitted when zero.
 
 Usage
 -----

@@ -272,6 +272,8 @@ class GenAIRunHooks(RunHooks[Any]):
             self._unreported_usage.add(invocation)
             invocation.input_tokens = None
             invocation.output_tokens = None
+            invocation.cache_read_input_tokens = None
+            invocation.cache_write_input_tokens = None
             return
         invocation.input_tokens = (
             invocation.input_tokens or 0
@@ -279,6 +281,14 @@ class GenAIRunHooks(RunHooks[Any]):
         invocation.output_tokens = (
             invocation.output_tokens or 0
         ) + usage.output_tokens
+        details = usage.input_tokens_details
+        invocation.cache_read_input_tokens = (
+            invocation.cache_read_input_tokens or 0
+        ) + details.cached_tokens
+        # Older supported ``openai`` versions don't define cache_write_tokens.
+        invocation.cache_write_input_tokens = (
+            invocation.cache_write_input_tokens or 0
+        ) + (getattr(details, "cache_write_tokens", 0) or 0)
 
     async def on_tool_start(self, *args: Any, **kwargs: Any) -> None:
         invocation = self._get_invocation()

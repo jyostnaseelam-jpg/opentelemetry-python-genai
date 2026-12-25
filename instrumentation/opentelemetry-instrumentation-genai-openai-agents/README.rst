@@ -15,7 +15,7 @@ into spans that mirror the structure of your agent run:
   invocation, named after the run's ``RunConfig.workflow_name`` when it is
   set to something other than the SDK default (``"Agent workflow"``).
 * **Agent spans** for each agent invoked within the workflow, including the
-  agent name and token usage.
+  agent name and token usage, with prompt cache reads and writes.
 * **Tool spans** for function tool calls, capturing the tool call ID (with
   ``openai-agents >= 0.28.0``), arguments, and result.
 

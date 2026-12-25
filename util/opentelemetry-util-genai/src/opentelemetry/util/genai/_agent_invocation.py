@@ -290,6 +290,23 @@ class AgentInvocation(GenAIInvocation, ABC):
         self._data.usage_output_tokens = value
 
     @property
+    def cache_write_input_tokens(self) -> int | None:
+        """The number of cache write input tokens."""
+        return self._data.usage_cache_write_input_tokens
+
+    @cache_write_input_tokens.setter
+    def cache_write_input_tokens(self, value: int | None) -> None:
+        self._data.usage_cache_write_input_tokens = value
+
+    @property
+    def cache_read_input_tokens(self) -> int | None:
+        return self._data.usage_cache_read_input_tokens
+
+    @cache_read_input_tokens.setter
+    def cache_read_input_tokens(self, value: int | None) -> None:
+        self._data.usage_cache_read_input_tokens = value
+
+    @property
     def input_messages(self) -> list[InputMessage]:
         if isinstance(self._data.input_messages, list):
             return self._data.input_messages
@@ -386,7 +403,18 @@ class AgentInvocation(GenAIInvocation, ABC):
             (GenAI.GEN_AI_USAGE_INPUT_TOKENS, self._data.usage_input_tokens),
             (GenAI.GEN_AI_USAGE_OUTPUT_TOKENS, self._data.usage_output_tokens),
         )
-        return {k: v for k, v in optional_attrs if v is not None}
+        attrs: dict[str, AttributeValue] = {
+            k: v for k, v in optional_attrs if v is not None
+        }
+        if self._data.usage_cache_write_input_tokens:
+            attrs[_GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS] = (
+                self._data.usage_cache_write_input_tokens
+            )
+        if self._data.usage_cache_read_input_tokens:
+            attrs[GenAI.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS] = (
+                self._data.usage_cache_read_input_tokens
+            )
+        return attrs
 
     def _get_content_attributes_for_span(self) -> dict[str, AttributeValue]:
         return get_content_attributes(
@@ -686,15 +714,6 @@ class RemoteAgentInvocation(AgentInvocation):
         self._data.request_stream = value
 
     @property
-    def cache_write_input_tokens(self) -> int | None:
-        """The number of cache write input tokens."""
-        return self._data.usage_cache_write_input_tokens
-
-    @cache_write_input_tokens.setter
-    def cache_write_input_tokens(self, value: int | None) -> None:
-        self._data.usage_cache_write_input_tokens = value
-
-    @property
     def cache_creation_input_tokens(self) -> int | None:
         """The number of cache creation input tokens.
 
@@ -706,14 +725,6 @@ class RemoteAgentInvocation(AgentInvocation):
     @cache_creation_input_tokens.setter
     def cache_creation_input_tokens(self, value: int | None) -> None:
         self._data.usage_cache_write_input_tokens = value
-
-    @property
-    def cache_read_input_tokens(self) -> int | None:
-        return self._data.usage_cache_read_input_tokens
-
-    @cache_read_input_tokens.setter
-    def cache_read_input_tokens(self, value: int | None) -> None:
-        self._data.usage_cache_read_input_tokens = value
 
     def _get_agent_attributes(self) -> dict[str, AttributeValue]:
         attrs = super()._get_agent_attributes()
@@ -742,18 +753,6 @@ class RemoteAgentInvocation(AgentInvocation):
         if self._data.request_previous_response_id is not None:
             attrs[_GEN_AI_REQUEST_PREVIOUS_RESPONSE_ID] = (
                 self._data.request_previous_response_id
-            )
-        return attrs
-
-    def _get_usage_attributes(self) -> dict[str, AttributeValue]:
-        attrs = super()._get_usage_attributes()
-        if self._data.usage_cache_write_input_tokens:
-            attrs[_GEN_AI_USAGE_CACHE_WRITE_INPUT_TOKENS] = (
-                self._data.usage_cache_write_input_tokens
-            )
-        if self._data.usage_cache_read_input_tokens:
-            attrs[GenAI.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS] = (
-                self._data.usage_cache_read_input_tokens
             )
         return attrs
 

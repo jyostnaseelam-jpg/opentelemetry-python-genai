@@ -15,6 +15,7 @@ import agents.tracing
 import pytest
 from agents.tracing.provider import TraceProvider
 from openai.types.responses import Response, ResponseCompletedEvent
+from openai.types.responses.response_usage import InputTokensDetails
 
 from opentelemetry import trace
 from opentelemetry.context import Context, attach, detach
@@ -101,13 +102,23 @@ def _assert_agent_call_metrics(
         )
 
 
-def _usage_payload(tokens: tuple[int, int] | None) -> dict[str, Any] | None:
+def _usage_payload(
+    tokens: tuple[int, int] | None, cache: tuple[int, int]
+) -> dict[str, Any] | None:
     if tokens is None:
         return None
     input_tokens, output_tokens = tokens
+    cached_tokens, cache_write_tokens = cache
+    input_tokens_details = {"cached_tokens": cached_tokens}
+    # Required by newer ``openai`` versions, unknown to older ones.
+    if (
+        cache_write_tokens
+        or "cache_write_tokens" in InputTokensDetails.model_fields
+    ):
+        input_tokens_details["cache_write_tokens"] = cache_write_tokens
     return {
         "input_tokens": input_tokens,
-        "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+        "input_tokens_details": input_tokens_details,
         "output_tokens": output_tokens,
         "output_tokens_details": {"reasoning_tokens": 0},
         "total_tokens": input_tokens + output_tokens,
@@ -117,8 +128,10 @@ def _usage_payload(tokens: tuple[int, int] | None) -> dict[str, Any] | None:
 def _mock_model(
     *outputs: list[dict[str, Any]],
     usage: Sequence[tuple[int, int] | None] | None = None,
+    cache: Sequence[tuple[int, int]] | None = None,
 ) -> MagicMock:
     usages = list(usage) if usage is not None else [None] * len(outputs)
+    caches = list(cache) if cache is not None else [(0, 0)] * len(outputs)
     responses = [
         Response.model_validate(
             {
@@ -130,11 +143,11 @@ def _mock_model(
                 "parallel_tool_calls": True,
                 "tool_choice": "auto",
                 "tools": [],
-                "usage": _usage_payload(tokens),
+                "usage": _usage_payload(tokens, cached),
             }
         )
-        for index, (output, tokens) in enumerate(
-            zip(outputs, usages, strict=True)
+        for index, (output, tokens, cached) in enumerate(
+            zip(outputs, usages, caches, strict=True)
         )
     ]
     model = MagicMock(spec=agents.Model)
@@ -144,6 +157,7 @@ def _mock_model(
             usage=agents.Usage(
                 requests=1,
                 input_tokens=response.usage.input_tokens,
+                input_tokens_details=response.usage.input_tokens_details,
                 output_tokens=response.usage.output_tokens,
                 total_tokens=response.usage.total_tokens,
             )
@@ -780,6 +794,88 @@ async def test_invoke_agent_records_token_usage(
     )
 
 
+def _invoke_agent_cache_usage(
+    span_exporter: InMemorySpanExporter,
+) -> dict[str, dict[str, Any]]:
+    return {
+        attributes["gen_ai.agent.name"]: {
+            name: attributes[name]
+            for name in (
+                "gen_ai.usage.cache_read.input_tokens",
+                "gen_ai.usage.cache_write.input_tokens",
+            )
+            if name in attributes
+        }
+        for span in span_exporter.get_finished_spans()
+        if (attributes := span.attributes or {}).get("gen_ai.operation.name")
+        == "invoke_agent"
+    }
+
+
+def _expected_cache_usage(read: int, write: int) -> dict[str, int]:
+    expected = {}
+    if read:
+        expected["gen_ai.usage.cache_read.input_tokens"] = read
+    if write:
+        expected["gen_ai.usage.cache_write.input_tokens"] = write
+    return expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    ("usage", "cache", "expected"),
+    [
+        ([(100, 3), (200, 5)], [(40, 10), (150, 20)], (190, 30)),
+        ([(100, 3), (200, 5)], [(0, 90), (90, 0)], (90, 90)),
+        ([(100, 3), (200, 5)], [(0, 0), (0, 0)], (0, 0)),
+        ([(100, 3), None], [(40, 10), (0, 0)], (0, 0)),
+        ([None, (200, 5)], [(0, 0), (150, 20)], (0, 0)),
+    ],
+)
+async def test_invoke_agent_records_cache_token_usage(
+    streaming: bool,
+    usage: list[tuple[int, int] | None],
+    cache: list[tuple[int, int]],
+    expected: tuple[int, int],
+    tracer_provider: TracerProvider,
+    logger_provider: Any,
+    meter_provider: Any,
+    span_exporter: InMemorySpanExporter,
+) -> None:
+    tool_call = {
+        "type": "function_call",
+        "id": "fc_weather",
+        "call_id": "call_weather",
+        "name": _get_weather.name,
+        "arguments": '{"city":"Barcelona"}',
+    }
+    agent = agents.Agent(
+        name="test_agent",
+        model=_mock_model(
+            [tool_call], [_FINAL_MESSAGE], usage=usage, cache=cache
+        ),
+        tools=[_get_weather],
+    )
+    with instrument(
+        OpenAIAgentsInstrumentor(),
+        tracer_provider=tracer_provider,
+        logger_provider=logger_provider,
+        meter_provider=meter_provider,
+    ):
+        if streaming:
+            result = agents.Runner.run_streamed(agent, "hello")
+            async for _ in result.stream_events():
+                pass
+        else:
+            await agents.Runner.run(agent, "hello")
+    recorded = _invoke_agent_cache_usage(span_exporter)
+    assert recorded == {"test_agent": _expected_cache_usage(*expected)}
+    assert all(
+        isinstance(tokens, int) for tokens in recorded["test_agent"].values()
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_handoff_records_token_usage_per_agent(
@@ -791,7 +887,7 @@ async def test_handoff_records_token_usage_per_agent(
 ) -> None:
     specialist = agents.Agent(
         name="specialist",
-        model=_mock_model([_FINAL_MESSAGE], usage=[(20, 5)]),
+        model=_mock_model([_FINAL_MESSAGE], usage=[(20, 5)], cache=[(15, 2)]),
     )
     handoff_call = {
         "type": "function_call",
@@ -802,7 +898,7 @@ async def test_handoff_records_token_usage_per_agent(
     }
     triage = agents.Agent(
         name="triage",
-        model=_mock_model([handoff_call], usage=[(10, 3)]),
+        model=_mock_model([handoff_call], usage=[(10, 3)], cache=[(4, 1)]),
         handoffs=[specialist],
     )
     with instrument(
@@ -820,6 +916,10 @@ async def test_handoff_records_token_usage_per_agent(
     assert _invoke_agent_usage(span_exporter) == {
         "triage": (10, 3),
         "specialist": (20, 5),
+    }
+    assert _invoke_agent_cache_usage(span_exporter) == {
+        "triage": _expected_cache_usage(4, 1),
+        "specialist": _expected_cache_usage(15, 2),
     }
 
 
@@ -839,7 +939,7 @@ async def test_failed_inference_keeps_prior_token_usage(
         "name": _get_weather.name,
         "arguments": '{"city":"Barcelona"}',
     }
-    model = _mock_model([tool_call], usage=[(10, 3)])
+    model = _mock_model([tool_call], usage=[(10, 3)], cache=[(4, 1)])
     model.get_retry_advice = MagicMock(return_value=None)
     if streaming:
         original_stream = model.stream_response.side_effect
@@ -873,6 +973,9 @@ async def test_failed_inference_keeps_prior_token_usage(
             else:
                 await agents.Runner.run(agent, "hello")
     assert _invoke_agent_usage(span_exporter) == {"test_agent": (10, 3)}
+    assert _invoke_agent_cache_usage(span_exporter) == {
+        "test_agent": _expected_cache_usage(4, 1)
+    }
 
 
 @pytest.mark.asyncio
